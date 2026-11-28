@@ -717,6 +717,22 @@ json server_chat_msg_diff_to_json_oaicompat(const common_chat_msg_diff & diff) {
     return delta;
 }
 
+static std::string qwen3_asr_language(const std::string & language) {
+    static const std::map<std::string, std::string> names = {
+        {"ar", "Arabic"}, {"cs", "Czech"}, {"da", "Danish"}, {"de", "German"}, {"el", "Greek"},
+        {"en", "English"}, {"es", "Spanish"}, {"fa", "Persian"}, {"fi", "Finnish"}, {"fil", "Filipino"},
+        {"fr", "French"}, {"hi", "Hindi"}, {"hu", "Hungarian"}, {"id", "Indonesian"}, {"it", "Italian"},
+        {"ja", "Japanese"}, {"ko", "Korean"}, {"mk", "Macedonian"}, {"ms", "Malay"}, {"nl", "Dutch"},
+        {"pl", "Polish"}, {"pt", "Portuguese"}, {"ro", "Romanian"}, {"ru", "Russian"}, {"sv", "Swedish"},
+        {"th", "Thai"}, {"tr", "Turkish"}, {"vi", "Vietnamese"}, {"yue", "Cantonese"}, {"zh", "Chinese"},
+    };
+    auto it = names.find(language);
+    if (it == names.end()) {
+        throw std::invalid_argument("Unsupported Qwen3-ASR language: " + language);
+    }
+    return it->second;
+}
+
 json convert_transcriptions_to_chatcmpl(
         const json & inp_body,
         const common_chat_templates * tmpls,
@@ -739,30 +755,39 @@ json convert_transcriptions_to_chatcmpl(
     if (response_format != "json") {
         throw std::invalid_argument("Only 'json' response_format is supported for transcription");
     }
-    common_chat_prompt_preset preset = common_chat_get_asr_prompt(tmpls, language, 0.0, prompt);
-    if (preset.needs_audio_length) {
-        mtmd_helper_media_meta meta;
-        if (mtmd_helper_get_media_meta(out_files[0].data(), out_files[0].size(), mtmd_helper_init_opt_default(), &meta) != 0 ||
-                meta.type != MTMD_HELPER_MEDIA_TYPE_AUDIO || meta.duration < 0) {
-            throw std::invalid_argument("the input file is not a supported audio file");
-        }
-        preset = common_chat_get_asr_prompt(tmpls, language, meta.duration, prompt);
-    }
-    if (prompt.empty() || preset.has_context) {
-        prompt = preset.user;
-    }
-    if (!language.empty() && !preset.has_language) {
-        prompt += string_format(" (language: %s)", language.c_str());
-    }
-    prompt = preset.media_first ? get_media_marker() + prompt : prompt + get_media_marker();
-
+    json chatcmpl_body = inp_body;
     json messages = json::array();
-    if (!preset.system.empty()) {
-        messages.push_back({{"role", "system"}, {"content", preset.system}});
-    }
-    messages.push_back({{"role", "user"}, {"content", prompt}});
+    if (tmpls && common_chat_templates_source(tmpls).find("<asr_text>") != std::string::npos) {
+        messages.push_back({{"role", "system"}, {"content", prompt}});
+        messages.push_back({{"role", "user"}, {"content", get_media_marker()}});
+        if (!language.empty()) {
+            messages.push_back({{"role", "assistant"}, {"content", "language " + qwen3_asr_language(language) + "<asr_text>"}});
+            chatcmpl_body["continue_final_message"] = true;
+            chatcmpl_body["add_generation_prompt"] = false;
+        }
+    } else {
+        common_chat_prompt_preset preset = common_chat_get_asr_prompt(tmpls, language, 0.0, prompt);
+        if (preset.needs_audio_length) {
+            mtmd_helper_media_meta meta;
+            if (mtmd_helper_get_media_meta(out_files[0].data(), out_files[0].size(), mtmd_helper_init_opt_default(), &meta) != 0 ||
+                    meta.type != MTMD_HELPER_MEDIA_TYPE_AUDIO || meta.duration < 0) {
+                throw std::invalid_argument("the input file is not a supported audio file");
+            }
+            preset = common_chat_get_asr_prompt(tmpls, language, meta.duration, prompt);
+        }
+        if (prompt.empty() || preset.has_context) {
+            prompt = preset.user;
+        }
+        if (!language.empty() && !preset.has_language) {
+            prompt += string_format(" (language: %s)", language.c_str());
+        }
+        prompt = preset.media_first ? get_media_marker() + prompt : prompt + get_media_marker();
 
-    json chatcmpl_body = inp_body; // copy all fields
+        if (!preset.system.empty()) {
+            messages.push_back({{"role", "system"}, {"content", preset.system}});
+        }
+        messages.push_back({{"role", "user"}, {"content", prompt}});
+    }
     chatcmpl_body["messages"] = messages;
 
     // because input from form-data, everything is string, we need to correct the types here
