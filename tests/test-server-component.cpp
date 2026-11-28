@@ -4,6 +4,7 @@
 #include "../tools/server/server-common.h"
 #include "../tools/server/server-decision.h"
 #include "../tools/server/server-schema.h"
+#include "../tools/server/server-task.h"
 #include "../tools/server/server-slot-sched.h"
 
 #include <algorithm>
@@ -918,6 +919,36 @@ static void test_speech_convert(testing & t) {
     t.assert_true ("instructions",      !rejected("instructions", "whisper"));
 }
 
+static void test_transcription(testing & t) {
+    const std::map<std::string, uploaded_file> files = {{"file", {{1}, "input.wav", "audio/wav"}}};
+    std::vector<raw_buffer> audio;
+    const auto form = json{{"prompt", "name"}, {"language", "zh"}, {"include[]", "logprobs"}};
+    const auto fallback = convert_transcriptions_to_chatcmpl(form, nullptr, files, audio);
+    t.assert_equal("generic preset", std::string("name (language: zh)") + get_media_marker(), fallback["messages"][0]["content"].get<std::string>());
+    const auto lfm = common_chat_templates_init(nullptr, "{# <additional_tools> #}{{ messages[0].content }}");
+    const auto liquid = convert_transcriptions_to_chatcmpl(form, lfm.get(), files, audio);
+    t.assert_equal("LFM3 language", std::string("Perform ASR in Chinese."), liquid["messages"][0]["content"].get<std::string>());
+    const auto qwen = common_chat_templates_init(nullptr, "{# <asr_text> #}{{ messages[0].content }}");
+    const auto body = convert_transcriptions_to_chatcmpl(form, qwen.get(), files, audio);
+    t.assert_true("native roles", body["messages"] == json::array({
+        {{"role", "system"}, {"content", "name"}}, {{"role", "user"}, {"content", get_media_marker()}},
+        {{"role", "assistant"}, {"content", "language Chinese<asr_text>"}}}));
+    t.assert_true("continue assistant", body.at("continue_final_message").get<bool>());
+    const auto automatic = convert_transcriptions_to_chatcmpl(json::object(), qwen.get(), files, audio);
+    t.assert_true("auto language and empty system", automatic["messages"].size() == 2 && automatic["messages"][0]["content"] == "");
+    t.assert_true("scores opt in", !automatic.contains("logprobs") && body.at("logprobs").get<bool>());
+
+    server_task_result_cmpl_final result{};
+    result.generation_params.sampling.n_probs = 1;
+    result.oaicompat_msg.content = "\xe5\xa5\x95";
+    result.content.text = "language Chinese<asr_text>" + result.oaicompat_msg.content;
+    result.probs_output = {{0, 1.0f, "language Chinese<asr_text>", {}}, {1, 0.25f, "\xe5", {}}, {2, 0.5f, "\xa5\x95", {}}};
+    const auto scores = result.to_json_oaicompat_asr().at("logprobs");
+    t.assert_true("raw bytes and separate scores", scores.size() == 2 && scores[0]["bytes"] == json::array({229})
+        && scores[1]["bytes"] == json::array({165, 149}) && scores[0]["logprob"].get<float>() < scores[1]["logprob"].get<float>());
+    t.assert_true("fragments serialize as valid JSON", !scores.dump().empty());
+}
+
 static void test_pcm_f32_to_s16(testing & t) {
     auto sample = [](const std::string & bytes, size_t i) {
         int16_t v;
@@ -964,6 +995,7 @@ int main(int argc, char ** argv) {
     t.test("glob_match",      test_glob_match);
     t.test("dry_sequence_breakers", test_dry_sequence_breakers);
     t.test("stop_strings",    test_stop_strings);
+    t.test("transcription",   test_transcription);
     t.test("speech_convert",  test_speech_convert);
     t.test("pcm_f32_to_s16",  test_pcm_f32_to_s16);
 

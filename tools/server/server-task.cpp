@@ -728,6 +728,38 @@ json server_task_result_cmpl_final::to_json_oaicompat_asr() {
             {"input_tokens_details", json { {"cached_tokens", n_prompt_tokens_cache} }},
         }},
     };
+    if (!stream && generation_params.sampling.n_probs > 0) {
+        const auto & text = oaicompat_msg.content;
+        std::string generated;
+        for (const auto & token : probs_output) {
+            generated += token.text_to_send;
+        }
+        // The parser may remove a reasoning prefix, and a stop string may cut the last piece.
+        generated.resize(std::min(generated.size(), content.text.size()));
+        const size_t start = generated.rfind(text);
+        if (start != std::string::npos) {
+            json scores = json::array();
+            size_t offset = 0;
+            const size_t end = start + text.size();
+            for (const auto & token : probs_output) {
+                const size_t next = offset + token.text_to_send.size();
+                if (next > start && offset < end && next > offset) {
+                    const size_t from = std::max(start, offset);
+                    const std::string piece = token.text_to_send.substr(from - offset, std::min(end, next) - from);
+                    scores.push_back({
+                        {"token", is_valid_utf8(piece) ? piece : ""},
+                        {"bytes", completion_token_output::str_to_bytes(piece)},
+                        {"logprob", completion_token_output::logarithm(token.prob)},
+                    });
+                }
+                offset = next;
+                if (offset >= end) {
+                    break;
+                }
+            }
+            event["logprobs"] = std::move(scores);
+        }
+    }
     return event;
 }
 

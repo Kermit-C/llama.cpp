@@ -794,6 +794,18 @@ json convert_transcriptions_to_chatcmpl(
     std::string stream = json_value(inp_body, "stream", std::string("false"));
     chatcmpl_body["stream"] = stream == "true";
 
+    if (inp_body.contains("include[]")) {
+        const auto & fields = inp_body.at("include[]");
+        for (const auto & field : fields) {
+            if (field != "logprobs" || stream == "true") {
+                throw std::invalid_argument("Only include[]=logprobs with non-streaming JSON is supported");
+            }
+            chatcmpl_body["logprobs"] = true;
+            chatcmpl_body["top_logprobs"] = 1;
+            chatcmpl_body["post_sampling_probs"] = false;
+        }
+    }
+
     if (inp_body.contains("max_tokens")) {
         std::string inp = inp_body["max_tokens"].get<std::string>();
         chatcmpl_body["max_tokens"] = std::stoul(inp);

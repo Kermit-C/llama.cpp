@@ -2121,6 +2121,11 @@ private:
     bool process_token(completion_token_output & result, server_slot & slot) {
         // remember which tokens were sampled - used for repetition penalties during sampling
         const std::string token_str = result.text_to_send;
+        const bool asr_scores = slot.task->params.res_type == TASK_RESPONSE_TYPE_OAI_ASR && slot.task->params.sampling.n_probs > 0;
+        if (asr_scores && !llama_vocab_is_eog(vocab, result.tok)) {
+            // Keep each sampled piece before streaming joins incomplete UTF-8 or trims stop strings.
+            slot.add_token(result);
+        }
         slot.sampled = result.tok;
 
         slot.generated.append(token_str, result.tok);
@@ -2158,7 +2163,9 @@ private:
                 result.text_to_send = "";
             }
 
-            slot.add_token(result);
+            if (!asr_scores) {
+                slot.add_token(result);
+            }
             if (slot.task->params.stream) {
                 send_partial_response(slot, result, false);
             }
@@ -2428,7 +2435,7 @@ private:
 
         // populate res.probs_output
         if (slot.task->params.sampling.n_probs > 0) {
-            if (!slot.task->params.stream && slot.stop == STOP_TYPE_WORD) {
+            if (!slot.task->params.stream && slot.stop == STOP_TYPE_WORD && res->res_type != TASK_RESPONSE_TYPE_OAI_ASR) {
                 const llama_tokens stop_word_toks = common_tokenize(ctx_tgt, slot.stopping_word, false);
 
                 size_t safe_offset = std::min(slot.generated_token_probs.size(), stop_word_toks.size());
