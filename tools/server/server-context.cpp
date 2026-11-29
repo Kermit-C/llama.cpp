@@ -5399,7 +5399,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             json arr = json::array();
             for (auto & res : all_results.results) {
                 GGML_ASSERT(dynamic_cast<server_task_result_cmpl_final*>(res.get()) != nullptr);
-                arr.push_back(res->to_json());
+                if (res_type == TASK_RESPONSE_TYPE_OAI_ASR && data.contains("prefix")) {
+                    const auto prefix = data.at("prefix").get<std::string>();
+                    arr.push_back(static_cast<server_task_result_cmpl_final *>(res.get())->to_json_oaicompat_asr(&prefix));
+                } else {
+                    arr.push_back(res->to_json());
+                }
             }
             GGML_ASSERT(!arr.empty() && "empty results");
             if (arr.size() == 1) {

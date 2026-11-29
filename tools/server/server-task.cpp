@@ -716,10 +716,12 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
     return server_sent_events;
 }
 
-json server_task_result_cmpl_final::to_json_oaicompat_asr() {
+json server_task_result_cmpl_final::to_json_oaicompat_asr(const std::string * prefix) {
+    const bool continued = prefix && !prefix->empty();
+    const auto & decoded = continued ? content.text : oaicompat_msg.content;
     json event = json {
         {"type",  "transcript.text.done"},
-        {"text",  oaicompat_msg.content},
+        {"text",  continued ? *prefix + decoded : decoded},
         {"usage", json {
             {"type",         "tokens"},
             {"input_tokens",  n_prompt_tokens},
@@ -728,19 +730,25 @@ json server_task_result_cmpl_final::to_json_oaicompat_asr() {
             {"input_tokens_details", json { {"cached_tokens", n_prompt_tokens_cache} }},
         }},
     };
+    if (prefix) {
+        event["prefix"] = *prefix;
+        const auto code = qwen3_asr_language_code(oaicompat_msg.reasoning_content);
+        if (!code.empty()) {
+            event["language"] = code;
+        }
+    }
     if (!stream && generation_params.sampling.n_probs > 0) {
-        const auto & text = oaicompat_msg.content;
         std::string generated;
         for (const auto & token : probs_output) {
             generated += token.text_to_send;
         }
         // The parser may remove a reasoning prefix, and a stop string may cut the last piece.
         generated.resize(std::min(generated.size(), content.text.size()));
-        const size_t start = generated.rfind(text);
+        const size_t start = generated.rfind(decoded);
         if (start != std::string::npos) {
             json scores = json::array();
             size_t offset = 0;
-            const size_t end = start + text.size();
+            const size_t end = start + decoded.size();
             for (const auto & token : probs_output) {
                 const size_t next = offset + token.text_to_send.size();
                 if (next > start && offset < end && next > offset) {

@@ -717,20 +717,22 @@ json server_chat_msg_diff_to_json_oaicompat(const common_chat_msg_diff & diff) {
     return delta;
 }
 
-static std::string qwen3_asr_language(const std::string & language) {
-    static const std::map<std::string, std::string> names = {
-        {"ar", "Arabic"}, {"cs", "Czech"}, {"da", "Danish"}, {"de", "German"}, {"el", "Greek"},
-        {"en", "English"}, {"es", "Spanish"}, {"fa", "Persian"}, {"fi", "Finnish"}, {"fil", "Filipino"},
-        {"fr", "French"}, {"hi", "Hindi"}, {"hu", "Hungarian"}, {"id", "Indonesian"}, {"it", "Italian"},
-        {"ja", "Japanese"}, {"ko", "Korean"}, {"mk", "Macedonian"}, {"ms", "Malay"}, {"nl", "Dutch"},
-        {"pl", "Polish"}, {"pt", "Portuguese"}, {"ro", "Romanian"}, {"ru", "Russian"}, {"sv", "Swedish"},
-        {"th", "Thai"}, {"tr", "Turkish"}, {"vi", "Vietnamese"}, {"yue", "Cantonese"}, {"zh", "Chinese"},
-    };
-    auto it = names.find(language);
-    if (it == names.end()) {
-        throw std::invalid_argument("Unsupported Qwen3-ASR language: " + language);
+static const std::map<std::string, std::string> qwen3_asr_languages = {
+    {"ar", "Arabic"}, {"cs", "Czech"}, {"da", "Danish"}, {"de", "German"}, {"el", "Greek"},
+    {"en", "English"}, {"es", "Spanish"}, {"fa", "Persian"}, {"fi", "Finnish"}, {"fil", "Filipino"},
+    {"fr", "French"}, {"hi", "Hindi"}, {"hu", "Hungarian"}, {"id", "Indonesian"}, {"it", "Italian"},
+    {"ja", "Japanese"}, {"ko", "Korean"}, {"mk", "Macedonian"}, {"ms", "Malay"}, {"nl", "Dutch"},
+    {"pl", "Polish"}, {"pt", "Portuguese"}, {"ro", "Romanian"}, {"ru", "Russian"}, {"sv", "Swedish"},
+    {"th", "Thai"}, {"tr", "Turkish"}, {"vi", "Vietnamese"}, {"yue", "Cantonese"}, {"zh", "Chinese"},
+};
+
+std::string qwen3_asr_language_code(const std::string & header) {
+    for (const auto & language : qwen3_asr_languages) {
+        if (header == "language " + language.second) {
+            return language.first;
+        }
     }
-    return it->second;
+    return {};
 }
 
 json convert_transcriptions_to_chatcmpl(
@@ -757,11 +759,26 @@ json convert_transcriptions_to_chatcmpl(
     }
     json chatcmpl_body = inp_body;
     json messages = json::array();
-    if (tmpls && common_chat_templates_source(tmpls).find("<asr_text>") != std::string::npos) {
+    const bool qwen_asr = tmpls && common_chat_templates_source(tmpls).find("<asr_text>") != std::string::npos;
+    const bool stream = json_value(inp_body, "stream", std::string("false")) == "true";
+    const auto prefix = json_value(inp_body, "prefix", std::string());
+    if (!prefix.empty() && (!qwen_asr || stream || language.empty())) {
+        throw std::invalid_argument("prefix requires non-streaming Qwen3-ASR with an explicit language");
+    }
+    if (qwen_asr && !stream) {
+        chatcmpl_body["prefix"] = prefix;
+    } else {
+        chatcmpl_body.erase("prefix");
+    }
+    if (qwen_asr) {
         messages.push_back({{"role", "system"}, {"content", prompt}});
         messages.push_back({{"role", "user"}, {"content", get_media_marker()}});
         if (!language.empty()) {
-            messages.push_back({{"role", "assistant"}, {"content", "language " + qwen3_asr_language(language) + "<asr_text>"}});
+            const auto it = qwen3_asr_languages.find(language);
+            if (it == qwen3_asr_languages.end()) {
+                throw std::invalid_argument("Unsupported Qwen3-ASR language: " + language);
+            }
+            messages.push_back({{"role", "assistant"}, {"content", "language " + it->second + "<asr_text>" + prefix}});
             chatcmpl_body["continue_final_message"] = true;
             chatcmpl_body["add_generation_prompt"] = false;
         }
@@ -791,13 +808,12 @@ json convert_transcriptions_to_chatcmpl(
     chatcmpl_body["messages"] = messages;
 
     // because input from form-data, everything is string, we need to correct the types here
-    std::string stream = json_value(inp_body, "stream", std::string("false"));
-    chatcmpl_body["stream"] = stream == "true";
+    chatcmpl_body["stream"] = stream;
 
     if (inp_body.contains("include[]")) {
         const auto & fields = inp_body.at("include[]");
         for (const auto & field : fields) {
-            if (field != "logprobs" || stream == "true") {
+            if (field != "logprobs" || stream) {
                 throw std::invalid_argument("Only include[]=logprobs with non-streaming JSON is supported");
             }
             chatcmpl_body["logprobs"] = true;

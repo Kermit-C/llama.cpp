@@ -477,7 +477,7 @@ struct server_task_result_cmpl_final : server_task_result {
 
     json to_json_oaicompat_resp_stream();
 
-    json to_json_oaicompat_asr();
+    json to_json_oaicompat_asr(const std::string * prefix = nullptr);
 
     json to_json_anthropic();
 

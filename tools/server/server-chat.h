@@ -17,6 +17,8 @@ json server_chat_convert_responses_tools(const json & tools);
 // Convert Anthropic Messages API format to OpenAI Chat Completions API format
 json server_chat_convert_anthropic_to_oai(const json & body);
 
+std::string qwen3_asr_language_code(const std::string & header);
+
 // convert OpenAI transcriptions API format to OpenAI Chat Completions API format
 json convert_transcriptions_to_chatcmpl(
     const json & body,

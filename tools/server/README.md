@@ -1676,6 +1676,12 @@ Full duplex models, like Hibiki (French to English speech translation), speak wh
 
 The model attends to the last 120 s of the stream, so the context of each slot only needs to hold that window (1500 frames for Hibiki, `-c` divided by `-np`). The model is trained on streams no longer than its window, so once the window is full the first frames of the stream stay in context and the oldest frames after them are dropped, 20 s at a time. This keeps Hibiki-1B going on long streams; Hibiki-2B still degrades after about 2 minutes, as the reference implementation does, cancel the response between long segments of speech. `input_audio_buffer.commit`, `conversation.item.create` and `response.create` are rejected. The text and the audio are sampled with the settings of the model, the text settings can be overridden with the server sampling options.
 
+### POST `/v1/audio/transcriptions`
+
+Upload the complete audio file as multipart `file`. Qwen3-ASR accepts transcription context in `prompt` and an optional language code in `language`. For non-streaming JSON, `include[]=logprobs` requests token log probabilities with their original UTF-8 bytes.
+
+This fork supports an optional Qwen3-ASR continuation field, `prefix`. A normal response advertises this extension with `"prefix": ""` and returns `language` when known. For a subsequent request on growing audio, send the complete file from the same starting sample, a language code, and the previously recognized plain text in `prefix`. The response echoes the applied prefix and returns the complete transcript in `text`. Its log probabilities cover the newly generated suffix. Omit `prefix` for an independent transcription and fresh scores for the entire segment. Each HTTP request is independent.
+
 ### POST `/v1/audio/speech`: OpenAI-compatible Speech API
 
 Generates speech from text, for models that can generate audio. The request is converted to a [`/tts`](#post-tts-generate-speech-audio-from-text) request, so the `/tts` options such as `lang`, `seed` or `speaker_ref_b64` can also be used.

@@ -938,6 +938,21 @@ static void test_transcription(testing & t) {
     t.assert_true("auto language and empty system", automatic["messages"].size() == 2 && automatic["messages"][0]["content"] == "");
     t.assert_true("scores opt in", !automatic.contains("logprobs") && body.at("logprobs").get<bool>());
 
+    t.assert_true("only Qwen advertises prefix", automatic.at("prefix") == "" && !liquid.contains("prefix") && !fallback.contains("prefix"));
+    auto continuation = form;
+    continuation["prefix"] = "go";
+    const auto continued = convert_transcriptions_to_chatcmpl(continuation, qwen.get(), files, audio);
+    t.assert_true("prefill transcript after language", continued["messages"][2]["content"] == "language Chinese<asr_text>go");
+    for (const auto & invalid : {json{{"prefix", "go"}}, json{{"prefix", "go"}, {"stream", "true"}, {"language", "en"}}}) {
+        bool rejected = false;
+        try {
+            convert_transcriptions_to_chatcmpl(invalid, qwen.get(), files, audio);
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        t.assert_true("reject prefix without language or with stream", rejected);
+    }
+
     server_task_result_cmpl_final result{};
     result.generation_params.sampling.n_probs = 1;
     result.oaicompat_msg.content = "\xe5\xa5\x95";
@@ -947,6 +962,22 @@ static void test_transcription(testing & t) {
     t.assert_true("raw bytes and separate scores", scores.size() == 2 && scores[0]["bytes"] == json::array({229})
         && scores[1]["bytes"] == json::array({165, 149}) && scores[0]["logprob"].get<float>() < scores[1]["logprob"].get<float>());
     t.assert_true("fragments serialize as valid JSON", !scores.dump().empty());
+    const std::string empty;
+    result.oaicompat_msg.reasoning_content = "language Chinese";
+    t.assert_true("detected language", result.to_json_oaicompat_asr(&empty)["language"] == "zh");
+    result.oaicompat_msg.reasoning_content = "language None";
+    t.assert_true("unknown language omitted", !result.to_json_oaicompat_asr(&empty).contains("language"));
+
+    const std::string prefix = "go go";
+    result.content.text = " go";
+    result.probs_output = {{1, 0.75f, " go", {}}};
+    const auto repeated = result.to_json_oaicompat_asr(&prefix);
+    t.assert_true("score only generated suffix", repeated["text"] == "go go go" && repeated["prefix"] == prefix
+        && repeated["logprobs"].size() == 1 && repeated["logprobs"][0]["token"] == " go");
+    result.content.text.clear();
+    result.probs_output.clear();
+    const auto done = result.to_json_oaicompat_asr(&prefix);
+    t.assert_true("empty continuation", done["text"] == prefix && done["logprobs"] == json::array());
 }
 
 static void test_pcm_f32_to_s16(testing & t) {
